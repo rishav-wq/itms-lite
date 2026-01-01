@@ -1,0 +1,16 @@
+{
+  "id": "Silk_Board_1763925637",
+  "timestamp": "2025-11-23T19:20:37.103768+00:00",
+  "segment_name": "Silk_Board",
+  "current_speed": 25,
+  "free_flow_speed": 25,
+  "current_travel_time": 104,
+  "free_flow_travel_time": 104,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 12.913554321494034,
+    "lon": 77.64470455647557
+  },
+  "road_closure": false,
+  "congestion": 0
+}

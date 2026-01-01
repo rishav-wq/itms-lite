@@ -1,0 +1,16 @@
+{
+  "id": "Yeshwanthpur_1763925920",
+  "timestamp": "2025-11-23T19:25:20.193120+00:00",
+  "segment_name": "Yeshwanthpur",
+  "current_speed": 19,
+  "free_flow_speed": 19,
+  "current_travel_time": 365,
+  "free_flow_travel_time": 365,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 13.010539009950072,
+    "lon": 77.54998905061507
+  },
+  "road_closure": false,
+  "congestion": 0
+}

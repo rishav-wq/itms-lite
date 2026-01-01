@@ -1,0 +1,40 @@
+# Python dependencies for ITMS project
+
+# Core
+python-dotenv>=1.0.0
+
+# API & Data fetching
+requests>=2.31.0
+
+# Database
+psycopg2-binary>=2.9.9
+sqlalchemy>=2.0.23
+
+# Data processing
+pandas>=2.1.4
+numpy>=1.26.2
+
+# Geospatial
+geopandas>=0.14.1
+shapely>=2.0.2
+
+# Machine Learning (for later phases)
+scikit-learn>=1.3.2
+xgboost>=2.0.3
+lightgbm>=4.1.0
+
+# API Server (for later phases)
+fastapi>=0.105.0
+uvicorn>=0.25.0
+pydantic>=2.5.3
+
+# Task Scheduling
+schedule>=1.2.0
+
+# Scheduling (for later phases)
+schedule>=1.2.0
+APScheduler>=3.10.4
+
+# Visualization (for later phases)
+plotly>=5.18.0
+folium>=0.15.1

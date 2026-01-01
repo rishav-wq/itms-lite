@@ -1,0 +1,16 @@
+{
+  "id": "HSR_Layout_1763926243",
+  "timestamp": "2025-11-23T19:30:43.214843+00:00",
+  "segment_name": "HSR_Layout",
+  "current_speed": 49,
+  "free_flow_speed": 49,
+  "current_travel_time": 52,
+  "free_flow_travel_time": 52,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 12.931856375841525,
+    "lon": 77.68727389576082
+  },
+  "road_closure": false,
+  "congestion": 0
+}

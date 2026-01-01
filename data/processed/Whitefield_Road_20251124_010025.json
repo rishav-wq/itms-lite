@@ -1,0 +1,16 @@
+{
+  "id": "Whitefield_Road_1763926225",
+  "timestamp": "2025-11-23T19:30:25.962596+00:00",
+  "segment_name": "Whitefield_Road",
+  "current_speed": 21,
+  "free_flow_speed": 21,
+  "current_travel_time": 247,
+  "free_flow_travel_time": 247,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 12.935262792416703,
+    "lon": 77.62439084649657
+  },
+  "road_closure": false,
+  "congestion": 0
+}

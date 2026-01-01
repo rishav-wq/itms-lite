@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ITMS Dashboard - Intelligent Traffic Management System</title>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <!-- Leaflet Heatmap Plugin - This is loaded as script below -->
+    
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            overflow: hidden;
+        }
+        
+        #container {
+            display: flex;
+            height: 100vh;
+        }
+        
+        #sidebar {
+            width: 350px;
+            background: #16213e;
+            padding: 20px;
+            overflow-y: auto;
+            box-shadow: 2px 0 10px rgba(0,0,0,0.3);
+        }
+        
+        #map {
+            flex: 1;
+            height: 100vh;
+        }
+        
+        h1 {
+            color: #00d4ff;
+            font-size: 24px;
+            margin-bottom: 10px;
+            text-align: center;
+        }
+        
+        .subtitle {
+            text-align: center;
+            color: #888;
+            font-size: 12px;
+            margin-bottom: 20px;
+        }
+        
+        .section {
+            background: #0f3460;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 15px;
+        }
+        
+        .section-title {
+            color: #00d4ff;
+            font-size: 16px;
+            font-weight: bold;
+            margin-bottom: 10px;
+            border-bottom: 2px solid #00d4ff;
+            padding-bottom: 5px;
+        }
+        
+        .status-indicator {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 5px;
+        }
+        
+        .status-online { background: #00ff88; }
+        .status-offline { background: #ff4444; }
+        
+        .stat-row {
+            display: flex;
+            justify-content: space-between;
+            margin: 8px 0;
+            font-size: 14px;
+        }
+        
+        .stat-label {
+            color: #aaa;
+        }
+        
+        .stat-value {
+            color: #fff;
+            font-weight: bold;
+        }
+        
+        input, select, button {
+            width: 100%;
+            padding: 10px;
+            margin: 5px 0;
+            border: none;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+        
+        input, select {
+            background: #1a1a2e;
+            color: #fff;
+            border: 1px solid #444;
+        }
+        
+        input:focus, select:focus {
+            outline: none;
+            border-color: #00d4ff;
+        }
+        
+        button {
+            background: #00d4ff;
+            color: #000;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        
+        button:hover {
+            background: #00a8cc;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0, 212, 255, 0.3);
+        }
+        
+        button:disabled {
+            background: #555;
+            cursor: not-allowed;
+            transform: none;
+        }
+        
+        .btn-secondary {
+            background: #e94560;
+        }
+        
+        .btn-secondary:hover {
+            background: #c23450;
+        }
+        
+        .quick-routes {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 8px;
+        }
+        
+        .quick-route-btn {
+            padding: 8px;
+            font-size: 12px;
+            background: #1a1a2e;
+            color: #00d4ff;
+            border: 1px solid #00d4ff;
+        }
+        
+        .quick-route-btn:hover {
+            background: #00d4ff;
+            color: #000;
+        }
+        
+        .segment-list {
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        
+        .segment-item {
+            padding: 8px;
+            margin: 5px 0;
+            background: #1a1a2e;
+            border-radius: 5px;
+            font-size: 12px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        .congestion-badge {
+            padding: 3px 8px;
+            border-radius: 3px;
+            font-weight: bold;
+            font-size: 11px;
+        }
+        
+        .congestion-low { background: #00ff88; color: #000; }
+        .congestion-medium { background: #ffd700; color: #000; }
+        .congestion-high { background: #ff8800; color: #000; }
+        .congestion-critical { background: #ff0000; color: #fff; }
+        
+        .route-info {
+            background: #1a1a2e;
+            padding: 10px;
+            border-radius: 5px;
+            margin-top: 10px;
+        }
+        
+        .route-info-row {
+            display: flex;
+            justify-content: space-between;
+            margin: 5px 0;
+            font-size: 13px;
+        }
+        
+        .legend {
+            background: rgba(26, 26, 46, 0.9);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 12px;
+        }
+        
+        .legend-item {
+            margin: 5px 0;
+            display: flex;
+            align-items: center;
+        }
+        
+        .legend-color {
+            width: 30px;
+            height: 15px;
+            margin-right: 8px;
+            border-radius: 3px;
+        }
+        
+        .toggle-group {
+            display: flex;
+            gap: 10px;
+        }
+        
+        .toggle-btn {
+            flex: 1;
+            padding: 8px;
+            font-size: 12px;
+        }
+        
+        .toggle-btn.active {
+            background: #00ff88;
+            color: #000;
+        }
+        
+        .alert {
+            background: #ff4444;
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+            font-size: 12px;
+        }
+        
+        .loading {
+            text-align: center;
+            color: #00d4ff;
+            padding: 10px;
+            font-style: italic;
+        }
+        
+        /* Custom scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        
+        ::-webkit-scrollbar-track {
+            background: #1a1a2e;
+        }
+        
+        ::-webkit-scrollbar-thumb {
+            background: #00d4ff;
+            border-radius: 4px;
+        }
+        
+        ::-webkit-scrollbar-thumb:hover {
+            background: #00a8cc;
+        }
+        
+        /* Leaflet popup customization */
+        .leaflet-popup-content-wrapper {
+            background: #16213e;
+            color: #fff;
+        }
+        
+        .leaflet-popup-tip {
+            background: #16213e;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <!-- Sidebar -->
+        <div id="sidebar">
+            <h1>🚦 ITMS Dashboard</h1>
+            <div class="subtitle">Intelligent Traffic Management System</div>
+            
+            <!-- System Status -->
+            <div class="section">
+                <div class="section-title">System Status</div>
+                <div class="stat-row">
+                    <span class="stat-label">Model Server</span>
+                    <span>
+                        <span class="status-indicator" id="model-status"></span>
+                        <span id="model-status-text">Checking...</span>
+                    </span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">Routing Server</span>
+                    <span>
+                        <span class="status-indicator" id="routing-status"></span>
+                        <span id="routing-status-text">Checking...</span>
+                    </span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">Last Update</span>
+                    <span class="stat-value" id="last-update">Never</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">Auto-Refresh</span>
+                    <span class="stat-value" id="auto-refresh-status">30s</span>
+                </div>
+            </div>
+            
+            <!-- Layer Controls -->
+            <div class="section">
+                <div class="section-title">Map Layers</div>
+                <div class="toggle-group">
+                    <button class="toggle-btn active" id="toggle-heatmap" onclick="toggleHeatmap()">
+                        Heatmap
+                    </button>
+                    <button class="toggle-btn active" id="toggle-segments" onclick="toggleSegments()">
+                        Segments
+                    </button>
+                    <button class="toggle-btn active" id="toggle-hotspots" onclick="toggleHotspots()">
+                        Hotspots
+                    </button>
+                </div>
+            </div>
+            
+            <!-- Route Planning -->
+            <div class="section">
+                <div class="section-title">Route Planning</div>
+                
+                <label style="font-size: 12px; color: #aaa; margin-top: 10px;">Source (Lat, Lon)</label>
+                <div style="display: flex; gap: 5px;">
+                    <input type="number" step="0.0001" id="src-lat" placeholder="12.9716">
+                    <input type="number" step="0.0001" id="src-lon" placeholder="77.5946">
+                </div>
+                
+                <label style="font-size: 12px; color: #aaa; margin-top: 10px;">Destination (Lat, Lon)</label>
+                <div style="display: flex; gap: 5px;">
+                    <input type="number" step="0.0001" id="dst-lat" placeholder="12.9352">
+                    <input type="number" step="0.0001" id="dst-lon" placeholder="77.6245">
+                </div>
+                
+                <button onclick="calculateRoute()" style="margin-top: 10px;">
+                    🗺️ Calculate Route
+                </button>
+                
+                <button onclick="clearRoute()" class="btn-secondary" style="margin-top: 5px;">
+                    Clear Route
+                </button>
+                
+                <div style="margin-top: 15px;">
+                    <div style="font-size: 12px; color: #aaa; margin-bottom: 5px;">Quick Routes</div>
+                    <div class="quick-routes">
+                        <button class="quick-route-btn" onclick="setQuickRoute(0)">MG Road → Koramangala</button>
+                        <button class="quick-route-btn" onclick="setQuickRoute(1)">Whitefield → Indiranagar</button>
+                        <button class="quick-route-btn" onclick="setQuickRoute(2)">Airport → MG Road</button>
+                        <button class="quick-route-btn" onclick="setQuickRoute(3)">Silk Board → Hebbal</button>
+                    </div>
+                </div>
+                
+                <div id="route-info" style="display: none;">
+                    <div class="route-info">
+                        <div class="route-info-row">
+                            <span>Distance:</span>
+                            <span id="route-distance">-</span>
+                        </div>
+                        <div class="route-info-row">
+                            <span>Est. Time:</span>
+                            <span id="route-time">-</span>
+                        </div>
+                        <div class="route-info-row">
+                            <span>Avg Congestion:</span>
+                            <span id="route-congestion">-</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Live Predictions -->
+            <div class="section">
+                <div class="section-title">Live Predictions</div>
+                <div id="predictions-list" class="segment-list">
+                    <div class="loading">Loading predictions...</div>
+                </div>
+            </div>
+            
+            <!-- Active Hotspots -->
+            <div class="section">
+                <div class="section-title">⚠️ Active Hotspots</div>
+                <div id="hotspots-list" class="segment-list">
+                    <div class="loading">Loading hotspots...</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Map -->
+        <div id="map"></div>
+    </div>
+    
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <!-- Leaflet Heatmap Plugin -->
+    <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+    
+    <!-- Main Application Script -->
+    <script>
+        // Configuration
+        const CONFIG = {
+            MODEL_SERVER: 'http://localhost:8000',
+            ROUTING_SERVER: 'http://localhost:8001',
+            REFRESH_INTERVAL: 30000, // 30 seconds
+            BANGALORE_CENTER: [12.9716, 77.5946],
+            DEFAULT_ZOOM: 12
+        };
+        
+        // State
+        let map;
+        let heatmapLayer;
+        let segmentMarkers = [];
+        let hotspotMarkers = [];
+        let routeLayer;
+        let predictions = {};
+        let autoRefreshTimer;
+        
+        // Layer visibility
+        let showHeatmap = true;
+        let showSegments = true;
+        let showHotspots = true;
+        
+        // Quick routes
+        const QUICK_ROUTES = [
+            {src: {lat: 12.9716, lon: 77.5946}, dst: {lat: 12.9352, lon: 77.6245}}, // MG → Koramangala
+            {src: {lat: 12.9698, lon: 77.7499}, dst: {lat: 12.9784, lon: 77.6408}}, // Whitefield → Indiranagar
+            {src: {lat: 13.1986, lon: 77.7066}, dst: {lat: 12.9716, lon: 77.5946}}, // Airport → MG
+            {src: {lat: 12.9176, lon: 77.6227}, dst: {lat: 13.0358, lon: 77.5970}}  // Silk Board → Hebbal
+        ];
+        
+        // Initialize map
+        function initMap() {
+            map = L.map('map').setView(CONFIG.BANGALORE_CENTER, CONFIG.DEFAULT_ZOOM);
+            
+            // Add OpenStreetMap tiles
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors',
+                maxZoom: 19
+            }).addTo(map);
+            
+            // Add legend
+            addLegend();
+            
+            console.log('Map initialized');
+        }
+        
+        // Add legend to map
+        function addLegend() {
+            const legend = L.control({position: 'bottomright'});
+            
+            legend.onAdd = function(map) {
+                const div = L.DomUtil.create('div', 'legend');
+                div.innerHTML = `
+                    <div style="font-weight: bold; margin-bottom: 5px;">Congestion Level</div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #00ff88;"></div>
+                        <span>Low (0-25%)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #ffd700;"></div>
+                        <span>Medium (25-50%)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #ff8800;"></div>
+                        <span>High (50-75%)</span>
+                    </div>
+                    <div class="legend-item">
+                        <div class="legend-color" style="background: #ff0000;"></div>
+                        <span>Critical (75-100%)</span>
+                    </div>
+                `;
+                return div;
+            };
+            
+            legend.addTo(map);
+        }
+        
+        // Check server status
+        async function checkServerStatus() {
+            try {
+                // Check model server
+                const modelResponse = await fetch(`${CONFIG.MODEL_SERVER}/health`, {timeout: 5000});
+                if (modelResponse.ok) {
+                    document.getElementById('model-status').className = 'status-indicator status-online';
+                    document.getElementById('model-status-text').textContent = 'Online';
+                } else {
+                    throw new Error('Model server error');
+                }
+            } catch (e) {
+                document.getElementById('model-status').className = 'status-indicator status-offline';
+                document.getElementById('model-status-text').textContent = 'Offline';
+            }
+            
+            try {
+                // Check routing server
+                const routingResponse = await fetch(`${CONFIG.ROUTING_SERVER}/health`, {timeout: 5000});
+                if (routingResponse.ok) {
+                    document.getElementById('routing-status').className = 'status-indicator status-online';
+                    document.getElementById('routing-status-text').textContent = 'Online';
+                } else {
+                    throw new Error('Routing server error');
+                }
+            } catch (e) {
+                document.getElementById('routing-status').className = 'status-indicator status-offline';
+                document.getElementById('routing-status-text').textContent = 'Offline';
+            }
+        }
+        
+        // Fetch predictions
+        async function fetchPredictions() {
+            try {
+                const response = await fetch(`${CONFIG.MODEL_SERVER}/segments`);
+                if (!response.ok) throw new Error('Failed to fetch predictions');
+                
+                const data = await response.json();
+                // API returns array directly, convert to object keyed by segment_id
+                predictions = {};
+                if (Array.isArray(data)) {
+                    data.forEach(segment => {
+                        predictions[segment.segment_id] = segment;
+                    });
+                }
+                
+                updatePredictionsList();
+                updateHeatmap();
+                updateSegmentMarkers();
+                
+                document.getElementById('last-update').textContent = new Date().toLocaleTimeString();
+            } catch (e) {
+                console.error('Error fetching predictions:', e);
+                document.getElementById('predictions-list').innerHTML = 
+                    '<div class="alert">Failed to load predictions</div>';
+            }
+        }
+        
+        // Update predictions list
+        function updatePredictionsList() {
+            const list = document.getElementById('predictions-list');
+            
+            if (Object.keys(predictions).length === 0) {
+                list.innerHTML = '<div class="loading">No predictions available</div>';
+                return;
+            }
+            
+            let html = '';
+            for (const [name, data] of Object.entries(predictions)) {
+                const level = data.congestion_level || 'Low';
+                const badgeClass = getLevelClass(level);
+                
+                html += `
+                    <div class="segment-item">
+                        <span>${name.replace(/_/g, ' ')}</span>
+                        <span class="congestion-badge ${badgeClass}">${level}</span>
+                    </div>
+                `;
+            }
+            
+            list.innerHTML = html;
+        }
+        
+        // Get congestion class from level
+        function getLevelClass(level) {
+            if (level === 'Low') return 'congestion-low';
+            if (level === 'Medium') return 'congestion-medium';
+            if (level === 'High') return 'congestion-high';
+            return 'congestion-critical';
+        }
+        
+        // Get congestion color
+        function getCongestionColor(value) {
+            if (value < 0.25) return '#00ff88';
+            if (value < 0.50) return '#ffd700';
+            if (value < 0.75) return '#ff8800';
+            return '#ff0000';
+        }
+        
+        // Update heatmap
+        function updateHeatmap() {
+            console.log('updateHeatmap called, showHeatmap:', showHeatmap);
+            
+            if (heatmapLayer) {
+                map.removeLayer(heatmapLayer);
+            }
+            
+            if (!showHeatmap) return;
+            
+            const heatData = [];
+            for (const [name, data] of Object.entries(predictions)) {
+                if (data.lat && data.lon) {
+                    const intensity = (data.predicted_congestion || data.current_congestion || 0);
+                    heatData.push([data.lat, data.lon, intensity]);
+                }
+            }
+            
+            console.log('Heatmap data points:', heatData.length);
+            
+            if (heatData.length > 0) {
+                heatmapLayer = L.heatLayer(heatData, {
+                    radius: 35,
+                    blur: 25,
+                    maxZoom: 17,
+                    max: 1.0,
+                    gradient: {
+                        0.0: '#00ff88',
+                        0.25: '#ffd700',
+                        0.5: '#ff8800',
+                        0.75: '#ff0000'
+                    }
+                }).addTo(map);
+                console.log('Heatmap layer added');
+            }
+        }
+        
+        // Update segment markers
+        function updateSegmentMarkers() {
+            console.log('updateSegmentMarkers called, showSegments:', showSegments);
+            
+            // Clear existing markers
+            segmentMarkers.forEach(marker => map.removeLayer(marker));
+            segmentMarkers = [];
+            
+            if (!showSegments) return;
+            
+            let markerCount = 0;
+            for (const [name, data] of Object.entries(predictions)) {
+                if (data.lat && data.lon) {
+                    const level = data.congestion_level || 'Low';
+                    const color = getLevelColor(level);
+                    
+                    const marker = L.circleMarker([data.lat, data.lon], {
+                        radius: 8,
+                        fillColor: color,
+                        color: '#fff',
+                        weight: 2,
+                        opacity: 1,
+                        fillOpacity: 0.8
+                    });
+                    
+                    marker.bindPopup(`
+                        <strong>${name.replace(/_/g, ' ')}</strong><br>
+                        Current Speed: ${data.current_speed || 'N/A'} km/h<br>
+                        Congestion: ${level}
+                    `);
+                    
+                    marker.addTo(map);
+                    segmentMarkers.push(marker);
+                    markerCount++;
+                }
+            }
+            
+            console.log('Added', markerCount, 'segment markers');
+        }
+        
+        // Get color based on congestion level text
+        function getLevelColor(level) {
+            if (level === 'Low') return '#00ff88';
+            if (level === 'Medium') return '#ffd700';
+            if (level === 'High') return '#ff8800';
+            return '#ff0000';  // Critical
+        }
+        
+        // Fetch hotspots
+        async function fetchHotspots() {
+            try {
+                // Note: This would need a hotspots endpoint on model server
+                // For now, we'll simulate it
+                document.getElementById('hotspots-list').innerHTML = 
+                    '<div class="loading">No active hotspots</div>';
+            } catch (e) {
+                console.error('Error fetching hotspots:', e);
+            }
+        }
+        
+        // Calculate route
+        async function calculateRoute() {
+            const srcLat = parseFloat(document.getElementById('src-lat').value);
+            const srcLon = parseFloat(document.getElementById('src-lon').value);
+            const dstLat = parseFloat(document.getElementById('dst-lat').value);
+            const dstLon = parseFloat(document.getElementById('dst-lon').value);
+            
+            if (isNaN(srcLat) || isNaN(srcLon) || isNaN(dstLat) || isNaN(dstLon)) {
+                alert('Please enter valid coordinates');
+                return;
+            }
+            
+            try {
+                const url = `${CONFIG.ROUTING_SERVER}/route?` +
+                    `src_lat=${srcLat}&src_lon=${srcLon}&` +
+                    `dst_lat=${dstLat}&dst_lon=${dstLon}&use_predictions=true`;
+                
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('Route calculation failed');
+                
+                const route = await response.json();
+                displayRoute(route);
+                
+            } catch (e) {
+                console.error('Error calculating route:', e);
+                alert('Failed to calculate route. Make sure routing server is running.');
+            }
+        }
+        
+        // Display route
+        function displayRoute(route) {
+            // Clear existing route
+            if (routeLayer) {
+                map.removeLayer(routeLayer);
+            }
+            
+            // Draw route
+            const coords = route.path_coords.map(c => [c[0], c[1]]);
+            routeLayer = L.polyline(coords, {
+                color: '#00d4ff',
+                weight: 5,
+                opacity: 0.8
+            }).addTo(map);
+            
+            // Add start/end markers
+            L.marker(coords[0], {
+                icon: L.divIcon({
+                    className: 'custom-marker',
+                    html: '🔵',
+                    iconSize: [20, 20]
+                })
+            }).addTo(map).bindPopup('Start');
+            
+            L.marker(coords[coords.length - 1], {
+                icon: L.divIcon({
+                    className: 'custom-marker',
+                    html: '🔴',
+                    iconSize: [20, 20]
+                })
+            }).addTo(map).bindPopup('Destination');
+            
+            // Fit bounds
+            map.fitBounds(routeLayer.getBounds(), {padding: [50, 50]});
+            
+            // Update route info
+            document.getElementById('route-info').style.display = 'block';
+            document.getElementById('route-distance').textContent = 
+                `${(route.total_distance_m / 1000).toFixed(2)} km`;
+            document.getElementById('route-time').textContent = 
+                `${route.estimated_time_min.toFixed(0)} min`;
+            document.getElementById('route-congestion').textContent = 
+                `${(route.avg_congestion * 100).toFixed(0)}%`;
+        }
+        
+        // Clear route
+        function clearRoute() {
+            if (routeLayer) {
+                map.removeLayer(routeLayer);
+                routeLayer = null;
+            }
+            document.getElementById('route-info').style.display = 'none';
+            document.getElementById('src-lat').value = '';
+            document.getElementById('src-lon').value = '';
+            document.getElementById('dst-lat').value = '';
+            document.getElementById('dst-lon').value = '';
+        }
+        
+        // Set quick route
+        function setQuickRoute(index) {
+            const route = QUICK_ROUTES[index];
+            document.getElementById('src-lat').value = route.src.lat;
+            document.getElementById('src-lon').value = route.src.lon;
+            document.getElementById('dst-lat').value = route.dst.lat;
+            document.getElementById('dst-lon').value = route.dst.lon;
+            
+            calculateRoute();
+        }
+        
+        // Toggle layers
+        function toggleHeatmap() {
+            showHeatmap = !showHeatmap;
+            document.getElementById('toggle-heatmap').classList.toggle('active');
+            console.log('Heatmap toggled:', showHeatmap, 'Predictions:', Object.keys(predictions).length);
+            updateHeatmap();
+        }
+        
+        function toggleSegments() {
+            showSegments = !showSegments;
+            document.getElementById('toggle-segments').classList.toggle('active');
+            console.log('Segments toggled:', showSegments, 'Predictions:', Object.keys(predictions).length);
+            updateSegmentMarkers();
+        }
+        
+        function toggleHotspots() {
+            showHotspots = !showHotspots;
+            document.getElementById('toggle-hotspots').classList.toggle('active');
+            console.log('Hotspots toggled:', showHotspots);
+            fetchHotspots();
+        }
+        
+        // Auto-refresh
+        function startAutoRefresh() {
+            autoRefreshTimer = setInterval(() => {
+                checkServerStatus();
+                fetchPredictions();
+                fetchHotspots();
+            }, CONFIG.REFRESH_INTERVAL);
+        }
+        
+        // Initialize dashboard
+        async function init() {
+            console.log('Initializing ITMS Dashboard...');
+            
+            initMap();
+            await checkServerStatus();
+            await fetchPredictions();
+            await fetchHotspots();
+            startAutoRefresh();
+            
+            console.log('Dashboard ready!');
+        }
+        
+        // Start when page loads
+        window.addEventListener('load', init);
+    </script>
+</body>
+</html>

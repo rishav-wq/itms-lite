@@ -1,0 +1,828 @@
+\chapter{METHODOLOGY AND IMPLEMENTATION}
+
+This chapter provides detailed implementation insights, explaining the practical aspects of building the ITMS system. It covers API integration techniques, database schema design, feature engineering algorithms, machine learning pipeline, anomaly detection implementation, routing logic, and web interface development.
+
+\section{TomTom Traffic Flow API Integration}
+
+\subsection{API Overview}
+
+The TomTom Traffic Flow API provides real-time traffic information including vehicle speeds, congestion levels, and travel times. The API follows REST principles and returns data in JSON format.
+
+\textbf{API Endpoint Structure}:
+\begin{lstlisting}
+https://api.tomtom.com/traffic/services/4/flowSegmentData/
+    {style}/{zoom}/{format}
+    ?point={lat},{lon}
+    &key={API_KEY}
+    &unit={unit}
+\end{lstlisting}
+
+\textbf{Key Parameters}:
+\begin{itemize}
+    \item \texttt{style}: absolute (actual speeds) or relative (compared to free-flow)
+    \item \texttt{zoom}: Detail level (10-22, higher = more detailed)
+    \item \texttt{format}: json or xml
+    \item \texttt{point}: Latitude, longitude of segment center
+    \item \texttt{unit}: KMPH or MPH
+\end{itemize}
+
+\subsection{Implementation: Data Producer}
+
+\begin{lstlisting}[language=Python,caption=TomTom API Request Implementation]
+import requests
+import json
+from datetime import datetime
+from pathlib import Path
+
+class TomTomProducer:
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.base_url = "https://api.tomtom.com/traffic/services/4"
+        
+    def fetch_traffic_data(self, segment_name: str, lat: float, 
+                          lon: float) -> dict:
+        """Fetch traffic data for a specific point"""
+        url = f"{self.base_url}/flowSegmentData/absolute/10/json"
+        
+        params = {
+            'point': f"{lat},{lon}",
+            'key': self.api_key,
+            'unit': 'KMPH'
+        }
+        
+        try:
+            response = requests.get(url, params=params, timeout=10)
+            response.raise_for_status()
+            data = response.json()
+            
+            # Extract relevant fields
+            flow_data = data['flowSegmentData']
+            
+            return {
+                'segment_name': segment_name,
+                'timestamp': datetime.utcnow(),
+                'current_speed': flow_data['currentSpeed'],
+                'free_flow_speed': flow_data['freeFlowSpeed'],
+                'current_travel_time': flow_data['currentTravelTime'],
+                'free_flow_travel_time': flow_data['freeFlowTravelTime'],
+                'confidence': flow_data['confidence'],
+                'road_closure': flow_data.get('roadClosure', False),
+                'coordinates': flow_data['coordinates']
+            }
+            
+        except requests.exceptions.RequestException as e:
+            print(f"[FAIL] API request failed: {str(e)}")
+            return None
+        except KeyError as e:
+            print(f"[FAIL] Unexpected API response format: {str(e)}")
+            return None
+\end{lstlisting}
+
+\subsection{Segment Configuration}
+
+Road segments are defined in \texttt{segments.json}:
+
+\begin{lstlisting}[language=Python,caption=Sample Segment Configuration]
+{
+    "segments": [
+        {
+            "name": "MG_Road",
+            "center_lat": 12.9716,
+            "center_lon": 77.6006,
+            "bounds": {
+                "north": 12.9800,
+                "south": 12.9632,
+                "east": 77.6090,
+                "west": 77.5922
+            }
+        },
+        {
+            "name": "Silk_Board",
+            "center_lat": 12.9165,
+            "center_lon": 77.6228,
+            "bounds": {
+                "north": 12.9250,
+                "south": 12.9080,
+                "east": 77.6312,
+                "west": 77.6144
+            }
+        }
+    ]
+}
+\end{lstlisting}
+
+\subsection{Data Ingestion with Error Handling}
+
+\begin{lstlisting}[language=Python,caption=Robust Data Collection Loop]
+import time
+from typing import List
+
+def collect_all_segments(producer: TomTomProducer, 
+                         segments: List[dict]) -> List[dict]:
+    """Collect data for all segments with retry logic"""
+    results = []
+    
+    for segment in segments:
+        max_retries = 3
+        retry_delay = 1  # seconds
+        
+        for attempt in range(max_retries):
+            try:
+                data = producer.fetch_traffic_data(
+                    segment['name'],
+                    segment['center_lat'],
+                    segment['center_lon']
+                )
+                
+                if data:
+                    results.append(data)
+                    print(f"[OK] {segment['name']}: "
+                          f"{data['current_speed']} km/h")
+                    break
+                    
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    time.sleep(retry_delay * (2 ** attempt))
+                else:
+                    print(f"[FAIL] {segment['name']}: "
+                          f"Failed after {max_retries} attempts")
+        
+        # Rate limiting: avoid overwhelming API
+        time.sleep(0.5)
+    
+    return results
+\end{lstlisting}
+
+\section{Database Schema and PostgreSQL Implementation}
+
+\subsection{Main Schema: Raw Traffic Data}
+
+\begin{lstlisting}[language=SQL,caption=Raw Traffic Data Table]
+CREATE TABLE raw_traffic_data (
+    id SERIAL PRIMARY KEY,
+    segment_id TEXT NOT NULL,
+    segment_name TEXT NOT NULL,
+    timestamp_utc TIMESTAMP WITH TIME ZONE NOT NULL,
+    
+    -- Speed metrics
+    current_speed DOUBLE PRECISION,
+    free_flow_speed DOUBLE PRECISION,
+    
+    -- Travel time
+    current_travel_time INTEGER,  -- seconds
+    free_flow_travel_time INTEGER,
+    
+    -- Quality indicators
+    confidence DOUBLE PRECISION,
+    road_closure BOOLEAN DEFAULT FALSE,
+    
+    -- Location
+    lat DOUBLE PRECISION,
+    lon DOUBLE PRECISION,
+    coordinates_json JSONB,
+    
+    -- Metadata
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for efficient querying
+CREATE INDEX idx_raw_timestamp 
+    ON raw_traffic_data(timestamp_utc DESC);
+    
+CREATE INDEX idx_raw_segment_time 
+    ON raw_traffic_data(segment_id, timestamp_utc DESC);
+\end{lstlisting}
+
+\subsection{Processed Traffic Samples}
+
+\begin{lstlisting}[language=SQL,caption=Processed Traffic Samples with Derived Metrics]
+CREATE TABLE processed_traffic_samples (
+    id SERIAL PRIMARY KEY,
+    segment_id TEXT NOT NULL,
+    segment_name TEXT NOT NULL,
+    timestamp_utc TIMESTAMP WITH TIME ZONE NOT NULL,
+    
+    -- Core metrics
+    speed_kmph DOUBLE PRECISION NOT NULL,
+    free_flow_kmph DOUBLE PRECISION NOT NULL,
+    
+    -- Derived congestion score (0.0 to 1.0)
+    congestion_score DOUBLE PRECISION GENERATED ALWAYS AS (
+        GREATEST(0.0, LEAST(1.0, 
+            1.0 - (speed_kmph / NULLIF(free_flow_kmph, 0))
+        ))
+    ) STORED,
+    
+    -- Travel times
+    current_travel_time INTEGER,
+    free_flow_travel_time INTEGER,
+    
+    -- Location (PostGIS geometry)
+    lat DOUBLE PRECISION,
+    lon DOUBLE PRECISION,
+    geom GEOMETRY(Point, 4326),
+    
+    -- Quality flag
+    is_valid BOOLEAN DEFAULT TRUE,
+    
+    UNIQUE(segment_id, timestamp_utc)
+);
+
+-- Spatial index
+CREATE INDEX idx_processed_geom 
+    ON processed_traffic_samples USING GIST(geom);
+\end{lstlisting}
+
+\subsection{Training Features Schema}
+
+\begin{lstlisting}[language=SQL,caption=Complete Feature Matrix Table]
+CREATE TABLE training_features (
+    id SERIAL PRIMARY KEY,
+    segment_id TEXT NOT NULL,
+    segment_name TEXT NOT NULL,
+    timestamp_utc TIMESTAMP WITH TIME ZONE NOT NULL,
+    
+    -- Base features
+    current_speed DOUBLE PRECISION,
+    current_congestion DOUBLE PRECISION,
+    free_flow_speed DOUBLE PRECISION,
+    current_travel_time DOUBLE PRECISION,
+    
+    -- Temporal features
+    hour_of_day INTEGER,
+    day_of_week INTEGER,
+    month INTEGER,
+    is_weekend BOOLEAN,
+    is_rush_hour BOOLEAN,
+    minute_of_hour INTEGER,
+    
+    -- Lag features (historical)
+    lag_1min_speed DOUBLE PRECISION,
+    lag_5min_speed DOUBLE PRECISION,
+    lag_10min_speed DOUBLE PRECISION,
+    lag_15min_speed DOUBLE PRECISION,
+    lag_1min_congestion DOUBLE PRECISION,
+    lag_5min_congestion DOUBLE PRECISION,
+    
+    -- Rolling statistics
+    rolling_mean_5min_speed DOUBLE PRECISION,
+    rolling_mean_15min_speed DOUBLE PRECISION,
+    rolling_std_5min_speed DOUBLE PRECISION,
+    rolling_std_15min_speed DOUBLE PRECISION,
+    
+    -- Speed dynamics
+    speed_change_rate DOUBLE PRECISION,
+    
+    -- Spatial features
+    neighbor_mean_speed DOUBLE PRECISION,
+    neighbor_mean_congestion DOUBLE PRECISION,
+    
+    -- Location
+    lat DOUBLE PRECISION,
+    lon DOUBLE PRECISION,
+    
+    -- Target variable (future congestion)
+    target_congestion_30min DOUBLE PRECISION,
+    
+    -- Metadata
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    
+    UNIQUE(segment_id, timestamp_utc)
+);
+
+-- Performance indexes
+CREATE INDEX idx_features_segment_time 
+    ON training_features(segment_id, timestamp_utc DESC);
+    
+CREATE INDEX idx_features_target 
+    ON training_features(target_congestion_30min) 
+    WHERE target_congestion_30min IS NOT NULL;
+\end{lstlisting}
+
+\section{Feature Engineering Pipeline}
+
+\subsection{Temporal Feature Extraction}
+
+\begin{lstlisting}[language=Python,caption=Computing Temporal Features]
+import pandas as pd
+import numpy as np
+
+def compute_temporal_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Extract time-based features from timestamp"""
+    df = df.copy()
+    
+    # Convert to datetime if needed
+    df['timestamp_utc'] = pd.to_datetime(df['timestamp_utc'])
+    
+    # Extract components
+    df['hour_of_day'] = df['timestamp_utc'].dt.hour
+    df['day_of_week'] = df['timestamp_utc'].dt.dayofweek  # 0=Mon
+    df['month'] = df['timestamp_utc'].dt.month
+    df['minute_of_hour'] = df['timestamp_utc'].dt.minute
+    
+    # Derived binary features
+    df['is_weekend'] = df['day_of_week'].isin([5, 6]).astype(int)
+    
+    # Rush hour definition: 7-10 AM or 5-8 PM
+    df['is_rush_hour'] = (
+        ((df['hour_of_day'] >= 7) & (df['hour_of_day'] < 10)) |
+        ((df['hour_of_day'] >= 17) & (df['hour_of_day'] < 20))
+    ).astype(int)
+    
+    return df
+\end{lstlisting}
+
+\subsection{Lag Feature Computation}
+
+\begin{lstlisting}[language=Python,caption=Generating Historical Lag Features]
+def compute_lag_features(df: pd.DataFrame, 
+                        segment_id: str) -> pd.DataFrame:
+    """Compute lag features for a single segment"""
+    df = df.copy()
+    
+    # Sort by time to ensure correct shifting
+    df = df.sort_values('timestamp_utc')
+    
+    # Define lag windows (in minutes)
+    lag_windows = [1, 5, 10, 15]
+    
+    for lag_min in lag_windows:
+        # Speed lag
+        df[f'lag_{lag_min}min_speed'] = df['speed_kmph'].shift(
+            lag_min
+        )
+        
+        # Congestion lag
+        df[f'lag_{lag_min}min_congestion'] = df[
+            'congestion_score'
+        ].shift(lag_min)
+    
+    return df
+\end{lstlisting}
+
+\subsection{Rolling Statistics}
+
+\begin{lstlisting}[language=Python,caption=Computing Rolling Window Statistics]
+def compute_rolling_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Calculate rolling mean and standard deviation"""
+    df = df.copy()
+    
+    # 5-minute rolling window
+    df['rolling_mean_5min_speed'] = df['speed_kmph'].rolling(
+        window=5, 
+        min_periods=3
+    ).mean()
+    
+    df['rolling_std_5min_speed'] = df['speed_kmph'].rolling(
+        window=5, 
+        min_periods=3
+    ).std()
+    
+    # 15-minute rolling window
+    df['rolling_mean_15min_speed'] = df['speed_kmph'].rolling(
+        window=15, 
+        min_periods=5
+    ).mean()
+    
+    df['rolling_std_15min_speed'] = df['speed_kmph'].rolling(
+        window=15, 
+        min_periods=5
+    ).std()
+    
+    return df
+\end{lstlisting}
+
+\subsection{Target Variable Generation}
+
+\begin{lstlisting}[language=Python,caption=Creating Future Prediction Targets]
+def compute_targets(df: pd.DataFrame, 
+                   horizon_minutes: int = 30) -> pd.DataFrame:
+    """Generate target variable: congestion N minutes ahead"""
+    df = df.copy()
+    df = df.sort_values('timestamp_utc')
+    
+    # Shift congestion backward = future values become targets
+    df['target_congestion_30min'] = df['congestion_score'].shift(
+        -horizon_minutes
+    )
+    
+    # Mark rows near end of sequence as invalid 
+    # (no future data available)
+    df.loc[df['target_congestion_30min'].isna(), 
+           'target_available'] = False
+    
+    return df
+\end{lstlisting}
+
+\subsection{Complete Feature Builder}
+
+\begin{lstlisting}[language=Python,caption=Full Feature Engineering Pipeline]
+def build_features_for_segment(segment_id: str, 
+                               conn) -> pd.DataFrame:
+    """Complete feature engineering for one segment"""
+    
+    # Load raw data (last 2 hours for context)
+    query = """
+        SELECT * FROM processed_traffic_samples
+        WHERE segment_id = %s
+        AND timestamp_utc >= NOW() - INTERVAL '2 hours'
+        ORDER BY timestamp_utc
+    """
+    
+    df = pd.read_sql_query(query, conn, params=(segment_id,))
+    
+    if len(df) < 20:  # Insufficient data
+        return pd.DataFrame()
+    
+    # Apply feature engineering steps
+    df = compute_temporal_features(df)
+    df = compute_lag_features(df, segment_id)
+    df = compute_rolling_features(df)
+    df = compute_speed_dynamics(df)  # First differences
+    df = compute_targets(df, horizon_minutes=30)
+    
+    # Remove rows with insufficient history
+    # (first 15 minutes lack lag features)
+    df = df.iloc[15:]
+    
+    return df
+\end{lstlisting}
+
+\section{Machine Learning Model Training}
+
+\subsection{Data Preparation}
+
+\begin{lstlisting}[language=Python,caption=ML Training Data Preparation]
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+import joblib
+
+def prepare_training_data(conn):
+    """Load and prepare data for model training"""
+    
+    # Query complete feature matrix
+    query = """
+        SELECT * FROM ml_ready_features
+        WHERE target_congestion_30min IS NOT NULL
+        ORDER BY timestamp_utc
+    """
+    
+    df = pd.read_sql_query(query, conn)
+    
+    print(f"Loaded {len(df)} samples")
+    
+    # Define feature columns
+    FEATURE_COLUMNS = [
+        'current_speed', 'current_congestion', 'free_flow_speed',
+        'hour_of_day', 'day_of_week', 'is_weekend', 'is_rush_hour',
+        'lag_1min_speed', 'lag_5min_speed', 'lag_10min_speed',
+        'lag_1min_congestion', 'lag_5min_congestion',
+        'rolling_mean_5min_speed', 'rolling_std_5min_speed',
+        'speed_change_rate', 'neighbor_mean_speed'
+    ]
+    
+    X = df[FEATURE_COLUMNS]
+    y = df['target_congestion_30min']
+    
+    # Remove any remaining NaN
+    mask = ~(X.isna().any(axis=1) | y.isna())
+    X = X[mask]
+    y = y[mask]
+    
+    # Time-based split (80/20)
+    split_idx = int(len(X) * 0.8)
+    X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
+    y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
+    
+    # Normalize features
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
+    
+    return (X_train_scaled, X_test_scaled, y_train, y_test, 
+            scaler, FEATURE_COLUMNS)
+\end{lstlisting}
+
+\subsection{Model Training and Evaluation}
+
+\begin{lstlisting}[language=Python,caption=Random Forest Training Implementation]
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_squared_error, r2_score, \
+                            mean_absolute_error
+import numpy as np
+
+def train_model(X_train, y_train, X_test, y_test):
+    """Train Random Forest regression model"""
+    
+    print("Training Random Forest model...")
+    
+    model = RandomForestRegressor(
+        n_estimators=100,
+        max_depth=20,
+        min_samples_split=5,
+        min_samples_leaf=2,
+        max_features='sqrt',
+        random_state=42,
+        n_jobs=-1,
+        verbose=1
+    )
+    
+    # Train
+    model.fit(X_train, y_train)
+    
+    # Predictions
+    y_train_pred = model.predict(X_train)
+    y_test_pred = model.predict(X_test)
+    
+    # Evaluate
+    train_rmse = np.sqrt(mean_squared_error(y_train, y_train_pred))
+    test_rmse = np.sqrt(mean_squared_error(y_test, y_test_pred))
+    
+    train_mae = mean_absolute_error(y_train, y_train_pred)
+    test_mae = mean_absolute_error(y_test, y_test_pred)
+    
+    train_r2 = r2_score(y_train, y_train_pred)
+    test_r2 = r2_score(y_test, y_test_pred)
+    
+    print(f"\nTraining Metrics:")
+    print(f"  RMSE: {train_rmse:.4f}")
+    print(f"  MAE:  {train_mae:.4f}")
+    print(f"  R²:   {train_r2:.4f}")
+    
+    print(f"\nTest Metrics:")
+    print(f"  RMSE: {test_rmse:.4f}")
+    print(f"  MAE:  {test_mae:.4f}")
+    print(f"  R²:   {test_r2:.4f}")
+    
+    return model, {
+        'train_rmse': train_rmse,
+        'test_rmse': test_rmse,
+        'train_r2': train_r2,
+        'test_r2': test_r2,
+        'train_mae': train_mae,
+        'test_mae': test_mae
+    }
+\end{lstlisting}
+
+\subsection{Feature Importance Analysis}
+
+\begin{lstlisting}[language=Python,caption=Analyzing Feature Contributions]
+def analyze_feature_importance(model, feature_names):
+    """Extract and display feature importance"""
+    importances = model.feature_importances_
+    
+    # Sort by importance
+    indices = np.argsort(importances)[::-1]
+    
+    print("\nFeature Importance Ranking:")
+    for i, idx in enumerate(indices[:10]):  # Top 10
+        print(f"{i+1}. {feature_names[idx]}: "
+              f"{importances[idx]:.4f}")
+    
+    return dict(zip(feature_names, importances))
+\end{lstlisting}
+
+\subsection{Model Persistence}
+
+\begin{lstlisting}[language=Python,caption=Saving Trained Model]
+from datetime import datetime
+import json
+
+def save_model(model, scaler, metrics, feature_names, 
+               model_dir='models'):
+    """Save trained model and metadata"""
+    
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    
+    # Save model
+    model_path = f"{model_dir}/rf_30min_{timestamp}.pkl"
+    joblib.dump(model, model_path)
+    
+    # Save scaler
+    scaler_path = f"{model_dir}/scaler_{timestamp}.pkl"
+    joblib.dump(scaler, scaler_path)
+    
+    # Save metadata
+    metadata = {
+        'timestamp': timestamp,
+        'model_type': 'RandomForestRegressor',
+        'metrics': metrics,
+        'feature_names': feature_names,
+        'model_path': model_path,
+        'scaler_path': scaler_path
+    }
+    
+    meta_path = f"{model_dir}/metadata_{timestamp}.json"
+    with open(meta_path, 'w') as f:
+        json.dump(metadata, f, indent=2)
+    
+    # Create symlink to latest
+    latest_model = f"{model_dir}/rf_30min_latest.pkl"
+    latest_scaler = f"{model_dir}/scaler_latest.pkl"
+    
+    # Update symlinks (platform-specific)
+    import os
+    if os.path.exists(latest_model):
+        os.remove(latest_model)
+    if os.path.exists(latest_scaler):
+        os.remove(latest_scaler)
+    
+    os.link(model_path, latest_model)
+    os.link(scaler_path, latest_scaler)
+    
+    print(f"\n[OK] Model saved to {model_path}")
+    print(f"[OK] Latest model: {latest_model}")
+\end{lstlisting}
+
+\section{Anomaly Detection Implementation}
+
+\subsection{Baseline Computation}
+
+\begin{lstlisting}[language=Python,caption=Computing Traffic Baselines]
+def compute_segment_baselines(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute hourly baseline statistics"""
+    baselines = []
+    
+    for segment_id in df['segment_id'].unique():
+        seg_data = df[df['segment_id'] == segment_id].copy()
+        seg_data['hour'] = pd.to_datetime(
+            seg_data['timestamp_utc']
+        ).dt.hour
+        
+        # Group by hour of day
+        for hour in range(24):
+            hour_data = seg_data[seg_data['hour'] == hour]
+            
+            if len(hour_data) >= 3:  # Minimum samples
+                baselines.append({
+                    'segment_id': segment_id,
+                    'hour': hour,
+                    'mean_speed': hour_data['speed_kmph'].mean(),
+                    'std_speed': hour_data['speed_kmph'].std(),
+                    'mean_congestion': hour_data[
+                        'congestion_score'
+                    ].mean(),
+                    'std_congestion': hour_data[
+                        'congestion_score'
+                    ].std(),
+                    'sample_count': len(hour_data)
+                })
+    
+    return pd.DataFrame(baselines)
+\end{lstlisting}
+
+\subsection{Z-Score Anomaly Detection}
+
+\begin{lstlisting}[language=Python,caption=Statistical Anomaly Detection]
+def detect_speed_anomalies(df: pd.DataFrame, 
+                          baselines: pd.DataFrame) -> pd.DataFrame:
+    """Detect anomalies using Z-score method"""
+    df = df.copy()
+    df['hour'] = pd.to_datetime(df['timestamp_utc']).dt.hour
+    
+    # Join with baselines
+    df = df.merge(
+        baselines[['segment_id', 'hour', 
+                   'mean_speed', 'std_speed']],
+        on=['segment_id', 'hour'],
+        how='left'
+    )
+    
+    # Calculate Z-scores
+    df['speed_zscore'] = np.where(
+        df['std_speed'] > 0,
+        (df['speed_kmph'] - df['mean_speed']) / df['std_speed'],
+        0
+    )
+    
+    # Flag anomalies (speed drop > 2 std deviations)
+    df['is_anomaly'] = df['speed_zscore'] < -2.0
+    df['anomaly_score'] = np.abs(df['speed_zscore'])
+    
+    return df
+\end{lstlisting}
+
+\subsection{Isolation Forest Detection}
+
+\begin{lstlisting}[language=Python,caption=ML-Based Anomaly Detection]
+from sklearn.ensemble import IsolationForest
+from sklearn.preprocessing import StandardScaler
+
+def detect_isolation_forest_anomalies(
+    df: pd.DataFrame
+) -> pd.DataFrame:
+    """Use Isolation Forest for multivariate anomaly detection"""
+    
+    if len(df) < 10:
+        df['if_anomaly_score'] = 0
+        df['is_if_anomaly'] = False
+        return df
+    
+    # Select features
+    features = ['speed_kmph', 'congestion_score', 
+                'current_travel_time']
+    X = df[features].copy()
+    X = X.fillna(X.median())
+    
+    # Scale features
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+    
+    # Train Isolation Forest
+    iso_forest = IsolationForest(
+        contamination=0.1,
+        random_state=42,
+        n_estimators=100
+    )
+    
+    predictions = iso_forest.fit_predict(X_scaled)
+    scores = iso_forest.score_samples(X_scaled)
+    
+    df['if_anomaly_score'] = -scores  # Higher = more anomalous
+    df['is_if_anomaly'] = predictions == -1
+    
+    return df
+\end{lstlisting}
+
+\subsection{Hotspot Spatial Clustering}
+
+\begin{lstlisting}[language=Python,caption=DBSCAN Hotspot Identification]
+from sklearn.cluster import DBSCAN
+from datetime import datetime, timedelta, timezone
+
+def identify_hotspots(anomalies: pd.DataFrame) -> pd.DataFrame:
+    """Cluster anomalies spatially to identify hotspots"""
+    
+    # Filter recent anomalies (last 30 minutes)
+    recent_window = datetime.now(timezone.utc) - timedelta(
+        minutes=30
+    )
+    recent_anomalies = anomalies[
+        (anomalies['timestamp_utc'] >= recent_window) &
+        ((anomalies['is_anomaly']) | (anomalies['is_if_anomaly']))
+    ].copy()
+    
+    if len(recent_anomalies) == 0:
+        return pd.DataFrame()
+    
+    # Spatial clustering
+    coords = recent_anomalies[['lat', 'lon']].values
+    
+    if len(coords) < 2:
+        # Single anomaly - check severity
+        if recent_anomalies['anomaly_score'].iloc[0] > 2.0:
+            return recent_anomalies[[
+                'segment_id', 'lat', 'lon', 'anomaly_score'
+            ]]
+        return pd.DataFrame()
+    
+    # DBSCAN clustering (eps ~1.5 km)
+    clustering = DBSCAN(eps=0.015, min_samples=1).fit(coords)
+    recent_anomalies['cluster'] = clustering.labels_
+    
+    # Aggregate clusters into hotspots
+    hotspots = []
+    for cluster_id in recent_anomalies['cluster'].unique():
+        if cluster_id == -1:  # Noise
+            continue
+        
+        cluster_data = recent_anomalies[
+            recent_anomalies['cluster'] == cluster_id
+        ]
+        
+        # Calculate severity
+        avg_anomaly = cluster_data['anomaly_score'].mean()
+        max_anomaly = cluster_data['anomaly_score'].max()
+        severity_score = (avg_anomaly + max_anomaly) / 2
+        
+        if severity_score < 0.5:
+            continue
+        
+        # Classify severity
+        if severity_score >= 3.0:
+            severity = "Critical"
+        elif severity_score >= 2.0:
+            severity = "High"
+        elif severity_score >= 1.0:
+            severity = "Medium"
+        else:
+            severity = "Low"
+        
+        hotspots.append({
+            'center_lat': cluster_data['lat'].mean(),
+            'center_lon': cluster_data['lon'].mean(),
+            'affected_segments': cluster_data[
+                'segment_id'
+            ].unique().tolist(),
+            'severity': severity,
+            'anomaly_score': severity_score,
+            'detected_at': datetime.now(timezone.utc),
+            'status': 'active'
+        })
+    
+    return pd.DataFrame(hotspots)
+\end{lstlisting}
+
+\section{Continued in Next Section}
+
+The implementation details continue with routing algorithms, FastAPI server development, and web dashboard implementation in the next sections.

@@ -1,0 +1,16 @@
+{
+  "id": "Koramangala_1763925918",
+  "timestamp": "2025-11-23T19:25:18.434497+00:00",
+  "segment_name": "Koramangala",
+  "current_speed": 23,
+  "free_flow_speed": 23,
+  "current_travel_time": 1565,
+  "free_flow_travel_time": 1565,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 12.955424953336806,
+    "lon": 77.68946660163101
+  },
+  "road_closure": false,
+  "congestion": 0
+}

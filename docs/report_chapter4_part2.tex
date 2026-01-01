@@ -1,0 +1,644 @@
+\section{Traffic-Aware Routing Implementation}
+
+\subsection{OSMnx Road Network Loading}
+
+\begin{lstlisting}[language=Python,caption=Building Bangalore Road Network]
+import osmnx as ox
+import networkx as nx
+
+def build_road_network(place_name="Bangalore, India", 
+                      network_type="drive"):
+    """Download and prepare road network graph"""
+    
+    print(f"Downloading road network for {place_name}...")
+    
+    # Download from OpenStreetMap
+    G = ox.graph_from_place(
+        place_name,
+        network_type=network_type,  # drive, walk, bike, all
+        simplify=True
+    )
+    
+    print(f"Network: {len(G.nodes())} nodes, {len(G.edges())} edges")
+    
+    # Add edge lengths if missing
+    G = ox.add_edge_speeds(G)
+    G = ox.add_edge_travel_times(G)
+    
+    # Save for reuse
+    ox.save_graphml(G, "bangalore.graphml")
+    
+    return G
+
+def load_road_network(filepath="bangalore.graphml"):
+    """Load pre-built network from file"""
+    return ox.load_graphml(filepath)
+\end{lstlisting}
+
+\subsection{Traffic-Aware Edge Weight Computation}
+
+\begin{lstlisting}[language=Python,caption=Dynamic Weight Assignment Based on Current Traffic]
+import psycopg2
+
+def update_edge_weights_with_traffic(G, db_conn):
+    """Update graph edge weights with real-time traffic data"""
+    
+    cursor = db_conn.cursor()
+    
+    # Query latest speeds for all segments
+    query = """
+        SELECT DISTINCT ON (segment_id)
+            segment_id,
+            speed_kmph,
+            lat,
+            lon
+        FROM processed_traffic_samples
+        ORDER BY segment_id, timestamp_utc DESC
+    """
+    
+    cursor.execute(query)
+    traffic_data = cursor.fetchall()
+    
+    # Build spatial index for fast lookup
+    traffic_points = {}
+    for seg_id, speed, lat, lon in traffic_data:
+        traffic_points[(lat, lon)] = speed
+    
+    # Update edge weights
+    for u, v, key, data in G.edges(keys=True, data=True):
+        # Get edge midpoint
+        u_lat = G.nodes[u]['y']
+        u_lon = G.nodes[u]['x']
+        v_lat = G.nodes[v]['y']
+        v_lon = G.nodes[v]['x']
+        
+        mid_lat = (u_lat + v_lat) / 2
+        mid_lon = (u_lon + v_lon) / 2
+        
+        # Find nearest traffic data point
+        current_speed = find_nearest_speed(
+            mid_lat, mid_lon, traffic_points
+        )
+        
+        if current_speed is None:
+            current_speed = 30  # Default speed (km/h)
+        
+        # Calculate travel time in seconds
+        length_m = data.get('length', 100)  # meters
+        time_sec = (length_m / 1000) / current_speed * 3600
+        
+        # Avoid zero or negative weights
+        data['weight'] = max(0.1, time_sec)
+    
+    cursor.close()
+    return G
+
+def find_nearest_speed(lat, lon, traffic_points, 
+                      threshold_km=1.0):
+    """Find speed from nearest traffic monitoring point"""
+    from geopy.distance import geodesic
+    
+    min_dist = float('inf')
+    nearest_speed = None
+    
+    for (t_lat, t_lon), speed in traffic_points.items():
+        dist = geodesic((lat, lon), (t_lat, t_lon)).kilometers
+        
+        if dist < min_dist and dist < threshold_km:
+            min_dist = dist
+            nearest_speed = speed
+    
+    return nearest_speed
+\end{lstlisting}
+
+\subsection{Route Computation with Dijkstra}
+
+\begin{lstlisting}[language=Python,caption=Computing Optimal Traffic-Aware Route]
+def compute_route(G, origin_lat, origin_lon, 
+                 dest_lat, dest_lon):
+    """Calculate shortest path considering traffic"""
+    
+    # Find nearest nodes to coordinates
+    orig_node = ox.distance.nearest_nodes(
+        G, origin_lon, origin_lat
+    )
+    dest_node = ox.distance.nearest_nodes(
+        G, dest_lon, dest_lat
+    )
+    
+    try:
+        # Compute shortest path (Dijkstra's algorithm)
+        route = nx.shortest_path(
+            G, orig_node, dest_node, weight='weight'
+        )
+        
+        # Calculate total distance and time
+        total_distance = 0
+        total_time = 0
+        
+        for i in range(len(route) - 1):
+            u, v = route[i], route[i+1]
+            edge_data = G[u][v][0]  # First edge if multiple
+            
+            total_distance += edge_data.get('length', 0)
+            total_time += edge_data.get('weight', 0)
+        
+        # Extract route coordinates
+        route_coords = [
+            (G.nodes[node]['y'], G.nodes[node]['x']) 
+            for node in route
+        ]
+        
+        return {
+            'route': route_coords,
+            'distance_m': total_distance,
+            'distance_km': total_distance / 1000,
+            'time_sec': total_time,
+            'time_min': total_time / 60,
+            'node_count': len(route)
+        }
+        
+    except nx.NetworkXNoPath:
+        return None  # No path exists
+\end{lstlisting}
+
+\section{FastAPI Server Implementation}
+
+\subsection{Model Server Structure}
+
+\begin{lstlisting}[language=Python,caption=Model Server Main Application]
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import List, Optional
+import joblib
+import pandas as pd
+
+app = FastAPI(
+    title="ITMS Model Server",
+    version="1.0.0"
+)
+
+# Enable CORS for web dashboard
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+
+# Global model storage
+MODEL = None
+MODEL_METADATA = None
+
+@app.on_event("startup")
+async def load_ml_model():
+    """Load trained model at server startup"""
+    global MODEL, MODEL_METADATA
+    
+    try:
+        MODEL = joblib.load("models/rf_30min_latest.pkl")
+        with open("models/metadata_latest.json") as f:
+            MODEL_METADATA = json.load(f)
+        print("[OK] Model loaded successfully")
+    except FileNotFoundError:
+        print("[WARN] No trained model found")
+\end{lstlisting}
+
+\subsection{API Endpoints}
+
+\begin{lstlisting}[language=Python,caption=Key API Endpoints]
+class SegmentStatus(BaseModel):
+    segment_id: str
+    segment_name: str
+    current_speed: float
+    current_congestion: float
+    predicted_congestion: float
+    congestion_level: str  # Low, Medium, High, Critical
+    timestamp: str
+    lat: float
+    lon: float
+
+@app.get("/health")
+async def health_check():
+    """Server health status"""
+    return {
+        "status": "healthy" if MODEL else "unhealthy",
+        "model_loaded": MODEL is not None,
+        "model_version": MODEL_METADATA.get('timestamp') 
+                         if MODEL_METADATA else None
+    }
+
+@app.get("/segments", response_model=List[SegmentStatus])
+async def get_all_segments():
+    """Get current status for all monitored segments"""
+    
+    conn = connect_db()
+    
+    # Query latest data
+    query = """
+        SELECT DISTINCT ON (segment_id)
+            segment_id, segment_name, timestamp_utc,
+            speed_kmph as current_speed,
+            congestion_score as current_congestion,
+            lat, lon
+        FROM processed_traffic_samples
+        ORDER BY segment_id, timestamp_utc DESC
+    """
+    
+    df = pd.read_sql_query(query, conn)
+    conn.close()
+    
+    segments = []
+    for _, row in df.iterrows():
+        # Classify congestion level
+        speed_ratio = row['current_speed'] / 50  # Approx
+        
+        if speed_ratio >= 0.75:
+            level = "Low"
+        elif speed_ratio >= 0.5:
+            level = "Medium"
+        elif speed_ratio >= 0.25:
+            level = "High"
+        else:
+            level = "Critical"
+        
+        segments.append(SegmentStatus(
+            segment_id=row['segment_id'],
+            segment_name=row['segment_name'],
+            timestamp=row['timestamp_utc'].isoformat(),
+            current_speed=float(row['current_speed']),
+            current_congestion=float(row['current_congestion']),
+            predicted_congestion=float(row['current_congestion']),
+            congestion_level=level,
+            lat=float(row['lat']),
+            lon=float(row['lon'])
+        ))
+    
+    return segments
+\end{lstlisting}
+
+\subsection{Routing Server}
+
+\begin{lstlisting}[language=Python,caption=Routing Server Implementation]
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI(title="ITMS Routing Server")
+
+# Load road network at startup
+G = None
+
+@app.on_event("startup")
+async def load_network():
+    global G
+    G = load_road_network("bangalore.graphml")
+    print(f"[OK] Loaded network: {len(G.nodes())} nodes")
+
+class RouteRequest(BaseModel):
+    origin_lat: float
+    origin_lon: float
+    destination_lat: float
+    destination_lon: float
+
+class RouteResponse(BaseModel):
+    route: List[List[float]]  # [[lat, lon], ...]
+    distance_km: float
+    estimated_time_min: float
+    avg_congestion: float
+
+@app.post("/route", response_model=RouteResponse)
+async def calculate_route(request: RouteRequest):
+    """Compute traffic-aware route"""
+    
+    if G is None:
+        raise HTTPException(500, "Network not loaded")
+    
+    # Update graph with current traffic
+    conn = connect_db()
+    G_updated = update_edge_weights_with_traffic(G, conn)
+    conn.close()
+    
+    # Compute route
+    result = compute_route(
+        G_updated,
+        request.origin_lat,
+        request.origin_lon,
+        request.destination_lat,
+        request.destination_lon
+    )
+    
+    if result is None:
+        raise HTTPException(404, "No route found")
+    
+    return RouteResponse(
+        route=result['route'],
+        distance_km=result['distance_km'],
+        estimated_time_min=result['time_min'],
+        avg_congestion=0.0  # Placeholder
+    )
+\end{lstlisting}
+
+\section{Web Dashboard Development}
+
+\subsection{Leaflet Map Initialization}
+
+\begin{lstlisting}[language=JavaScript,caption=Interactive Map Setup]
+// Initialize Leaflet map centered on Bangalore
+const map = L.map('map').setView([12.9716, 77.5946], 12);
+
+// Add OpenStreetMap tiles
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap contributors',
+    maxZoom: 19
+}).addTo(map);
+
+// Global state
+let predictions = {};
+let segmentMarkers = [];
+let heatmapLayer = null;
+let routeLayer = null;
+
+// Visualization toggles
+let showHeatmap = true;
+let showSegments = true;
+let showHotspots = true;
+\end{lstlisting}
+
+\subsection{Fetching Predictions}
+
+\begin{lstlisting}[language=JavaScript,caption=Loading Traffic Data from API]
+const CONFIG = {
+    MODEL_SERVER: 'http://localhost:8000',
+    ROUTING_SERVER: 'http://localhost:8001',
+    REFRESH_INTERVAL: 30000  // 30 seconds
+};
+
+async function fetchPredictions() {
+    try {
+        const response = await fetch(
+            `${CONFIG.MODEL_SERVER}/segments`
+        );
+        
+        if (!response.ok) {
+            throw new Error('Failed to fetch predictions');
+        }
+        
+        const data = await response.json();
+        
+        // Convert array to object keyed by segment_id
+        predictions = {};
+        if (Array.isArray(data)) {
+            data.forEach(segment => {
+                predictions[segment.segment_id] = segment;
+            });
+        }
+        
+        // Update UI
+        updatePredictionsList();
+        updateHeatmap();
+        updateSegmentMarkers();
+        
+        document.getElementById('last-update').textContent = 
+            new Date().toLocaleTimeString();
+            
+    } catch (error) {
+        console.error('Error fetching predictions:', error);
+    }
+}
+\end{lstlisting}
+
+\subsection{Heatmap Visualization}
+
+\begin{lstlisting}[language=JavaScript,caption=Congestion Heatmap Rendering]
+function updateHeatmap() {
+    // Remove existing heatmap
+    if (heatmapLayer) {
+        map.removeLayer(heatmapLayer);
+    }
+    
+    if (!showHeatmap) return;
+    
+    // Prepare heatmap data points
+    const heatData = [];
+    
+    for (const [segmentId, data] of Object.entries(predictions)) {
+        if (data.lat && data.lon) {
+            const intensity = data.current_congestion || 0;
+            heatData.push([data.lat, data.lon, intensity]);
+        }
+    }
+    
+    if (heatData.length > 0) {
+        // Create heatmap layer
+        heatmapLayer = L.heatLayer(heatData, {
+            radius: 35,
+            blur: 25,
+            maxZoom: 17,
+            max: 1.0,
+            gradient: {
+                0.0: '#00ff88',   // Green (low congestion)
+                0.25: '#ffd700',  // Yellow
+                0.5: '#ff8800',   // Orange
+                0.75: '#ff0000'   // Red (high congestion)
+            }
+        }).addTo(map);
+    }
+}
+\end{lstlisting}
+
+\subsection{Segment Markers}
+
+\begin{lstlisting}[language=JavaScript,caption=Displaying Segment Status Markers]
+function updateSegmentMarkers() {
+    // Clear existing markers
+    segmentMarkers.forEach(marker => map.removeLayer(marker));
+    segmentMarkers = [];
+    
+    if (!showSegments) return;
+    
+    for (const [segmentId, data] of Object.entries(predictions)) {
+        if (data.lat && data.lon) {
+            const level = data.congestion_level || 'Low';
+            const color = getLevelColor(level);
+            
+            // Create circle marker
+            const marker = L.circleMarker([data.lat, data.lon], {
+                radius: 8,
+                fillColor: color,
+                color: '#fff',
+                weight: 2,
+                opacity: 1,
+                fillOpacity: 0.8
+            });
+            
+            // Add popup with details
+            marker.bindPopup(`
+                <strong>${data.segment_name.replace(/_/g, ' ')}</strong><br>
+                Current Speed: ${data.current_speed.toFixed(1)} km/h<br>
+                Congestion: ${level}
+            `);
+            
+            marker.addTo(map);
+            segmentMarkers.push(marker);
+        }
+    }
+}
+
+function getLevelColor(level) {
+    if (level === 'Low') return '#00ff88';
+    if (level === 'Medium') return '#ffd700';
+    if (level === 'High') return '#ff8800';
+    return '#ff0000';  // Critical
+}
+\end{lstlisting}
+
+\subsection{Route Planning Interface}
+
+\begin{lstlisting}[language=JavaScript,caption=Interactive Route Calculation]
+async function calculateRoute() {
+    const srcLat = parseFloat(
+        document.getElementById('src-lat').value
+    );
+    const srcLon = parseFloat(
+        document.getElementById('src-lon').value
+    );
+    const dstLat = parseFloat(
+        document.getElementById('dst-lat').value
+    );
+    const dstLon = parseFloat(
+        document.getElementById('dst-lon').value
+    );
+    
+    if (isNaN(srcLat) || isNaN(srcLon) || 
+        isNaN(dstLat) || isNaN(dstLon)) {
+        alert('Please enter valid coordinates');
+        return;
+    }
+    
+    try {
+        const response = await fetch(
+            `${CONFIG.ROUTING_SERVER}/route`,
+            {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    origin_lat: srcLat,
+                    origin_lon: srcLon,
+                    destination_lat: dstLat,
+                    destination_lon: dstLon
+                })
+            }
+        );
+        
+        if (!response.ok) {
+            throw new Error('Route calculation failed');
+        }
+        
+        const result = await response.json();
+        
+        // Display route on map
+        displayRoute(result);
+        
+        // Show statistics
+        document.getElementById('route-distance').textContent = 
+            result.distance_km.toFixed(2) + ' km';
+        document.getElementById('route-time').textContent = 
+            result.estimated_time_min.toFixed(1) + ' min';
+            
+    } catch (error) {
+        console.error('Route error:', error);
+        alert('Failed to calculate route');
+    }
+}
+
+function displayRoute(routeData) {
+    // Remove previous route
+    if (routeLayer) {
+        map.removeLayer(routeLayer);
+    }
+    
+    // Draw polyline
+    routeLayer = L.polyline(routeData.route, {
+        color: '#00aaff',
+        weight: 5,
+        opacity: 0.8
+    }).addTo(map);
+    
+    // Fit map to route bounds
+    map.fitBounds(routeLayer.getBounds(), {padding: [50, 50]});
+}
+\end{lstlisting}
+
+\section{Scheduling and Automation}
+
+\subsection{APScheduler Configuration}
+
+\begin{lstlisting}[language=Python,caption=Automated Task Scheduling]
+from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from datetime import datetime
+
+def run_data_collection():
+    """Collect traffic data from TomTom API"""
+    print(f"[{datetime.now()}] Starting data collection...")
+    try:
+        # Execute producer
+        os.system("python producer/tomtom_producer.py")
+        print("[OK] Data collection complete")
+    except Exception as e:
+        print(f"[FAIL] Collection error: {e}")
+
+def run_feature_engineering():
+    """Compute ML features from raw data"""
+    print(f"[{datetime.now()}] Building features...")
+    try:
+        os.system("python processing/feature_builder.py")
+        print("[OK] Features computed")
+    except Exception as e:
+        print(f"[FAIL] Feature error: {e}")
+
+def run_anomaly_detection():
+    """Detect traffic hotspots"""
+    print(f"[{datetime.now()}] Running anomaly detection...")
+    try:
+        os.system("python processing/anomaly_detector.py")
+        print("[OK] Anomaly detection complete")
+    except Exception as e:
+        print(f"[FAIL] Anomaly error: {e}")
+
+# Create scheduler
+scheduler = BlockingScheduler()
+
+# Schedule jobs
+scheduler.add_job(
+    run_data_collection,
+    IntervalTrigger(minutes=5),
+    id='data_collection',
+    name='Collect traffic data every 5 minutes'
+)
+
+scheduler.add_job(
+    run_feature_engineering,
+    IntervalTrigger(minutes=5),
+    id='feature_engineering',
+    name='Compute features every 5 minutes'
+)
+
+scheduler.add_job(
+    run_anomaly_detection,
+    IntervalTrigger(minutes=10),
+    id='anomaly_detection',
+    name='Detect anomalies every 10 minutes'
+)
+
+# Start scheduler
+print("Starting ITMS Scheduler...")
+print("Tasks:")
+print("  - Data Collection: Every 5 minutes")
+print("  - Feature Engineering: Every 5 minutes")
+print("  - Anomaly Detection: Every 10 minutes")
+
+scheduler.start()
+\end{lstlisting}

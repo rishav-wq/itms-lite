@@ -1,0 +1,16 @@
+{
+  "id": "Indiranagar_1763926594",
+  "timestamp": "2025-11-23T19:36:34.804002+00:00",
+  "segment_name": "Indiranagar",
+  "current_speed": 13,
+  "free_flow_speed": 13,
+  "current_travel_time": 452,
+  "free_flow_travel_time": 452,
+  "confidence": 0.734147,
+  "coordinates": {
+    "lat": 12.970330050448268,
+    "lon": 77.60074985623379
+  },
+  "road_closure": true,
+  "congestion": 0
+}

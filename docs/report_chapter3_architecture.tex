@@ -1,0 +1,418 @@
+\chapter{SYSTEM ARCHITECTURE AND DESIGN}
+
+This chapter presents the overall architecture of the Intelligent Traffic Management System, describing how various components interact to deliver end-to-end functionality. The system follows a modular design philosophy where data collection, storage, processing, machine learning, and visualization are separated into distinct yet interconnected components.
+
+\section{High-Level Architecture Overview}
+
+The ITMS architecture consists of seven primary subsystems:
+
+\begin{enumerate}
+    \item \textbf{Data Ingestion Layer}: Collects real-time traffic data from external APIs
+    \item \textbf{Storage Layer}: Persists raw and processed data in a spatial database
+    \item \textbf{Processing Layer}: Transforms raw data into machine learning features
+    \item \textbf{Machine Learning Layer}: Trains models and generates predictions
+    \item \textbf{Anomaly Detection Layer}: Identifies traffic hotspots and unusual patterns
+    \item \textbf{Routing Layer}: Computes traffic-aware optimal routes
+    \item \textbf{Presentation Layer}: Delivers web-based visualization and interaction
+\end{enumerate}
+
+Additionally, a \textbf{Scheduling Layer} coordinates periodic execution of data collection, feature engineering, anomaly detection, and model retraining tasks.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=1.8cm,
+    >=latex,
+    box/.style={rectangle, draw, rounded corners, text width=4.5cm, minimum height=1cm, align=center, font=\small},
+    db/.style={cylinder, draw, shape aspect=0.25, text width=3cm, align=center, minimum height=0.8cm},
+    api/.style={rectangle, draw, dashed, text width=3cm, align=center, minimum height=0.8cm}
+]
+
+% External API
+\node[api] (tomtom) {TomTom Traffic\\Flow API};
+
+% Data Ingestion
+\node[box, below of=tomtom] (producer) {Data Producer\\(tomtom\_producer.py)};
+
+% Database
+\node[db, below of=producer, yshift=-0.5cm] (db) {PostgreSQL\\+ PostGIS};
+
+% Processing
+\node[box, below of=db, yshift=-0.5cm] (processor) {Feature Builder\\(feature\_builder.py)};
+
+% ML and Anomaly Detection side by side
+\node[box, below left of=processor, xshift=-1.5cm, yshift=-1cm] (ml) {ML Training\\(train\_rf.py)};
+\node[box, below right of=processor, xshift=1.5cm, yshift=-1cm] (anomaly) {Anomaly Detector\\(anomaly\_detector.py)};
+
+% Serving Layer
+\node[box, below of=ml, xshift=3cm, yshift=-0.5cm] (model_server) {Model Server\\FastAPI (8000)};
+\node[box, below of=anomaly, xshift=-3cm, yshift=-0.5cm] (routing_server) {Routing Server\\FastAPI (8001)};
+
+% Dashboard
+\node[box, below of=model_server, xshift=1.5cm, yshift=-0.5cm] (dashboard) {Web Dashboard\\(HTML/JS on 8080)};
+
+% Scheduler
+\node[box, right of=producer, xshift=3cm] (scheduler) {Scheduler\\(scheduler.py)};
+
+% Arrows
+\draw[->] (tomtom) -- (producer);
+\draw[->] (producer) -- (db);
+\draw[->] (db) -- (processor);
+\draw[->] (processor) -- (ml);
+\draw[->] (processor) -- (anomaly);
+\draw[->] (ml) -- (model_server);
+\draw[->] (db) -- (routing_server);
+\draw[->] (db) -- (model_server);
+\draw[->] (anomaly) -- (db);
+\draw[->] (model_server) -- (dashboard);
+\draw[->] (routing_server) -- (dashboard);
+\draw[<->, dashed] (scheduler) -- (producer);
+\draw[<->, dashed] (scheduler) -- (processor);
+\draw[<->, dashed] (scheduler) -- (anomaly);
+
+\end{tikzpicture}
+\caption{High-Level System Architecture}
+\label{fig:architecture}
+\end{figure}
+
+\section{Component Descriptions}
+
+\subsection{Data Ingestion Layer}
+
+\textbf{Purpose}: Retrieve real-time traffic data from TomTom Traffic Flow API and store it in the database.
+
+\textbf{Key Components}:
+\begin{itemize}
+    \item \texttt{tomtom\_producer.py}: Main data collection script
+    \item \texttt{segments.json}: Configuration file defining monitored road segments
+\end{itemize}
+
+\textbf{Workflow}:
+\begin{enumerate}
+    \item Load segment definitions (name, bounding box coordinates)
+    \item For each segment, construct TomTom API request with appropriate parameters
+    \item Execute HTTP GET request with API key authentication
+    \item Parse JSON response to extract speed, congestion, travel time
+    \item Calculate derived metrics (congestion score, speed ratio)
+    \item Insert processed records into \texttt{raw\_traffic\_data} table
+    \item Handle API errors, rate limits, and network failures gracefully
+\end{enumerate}
+
+\textbf{Error Handling Strategy}:
+\begin{itemize}
+    \item Retry failed requests up to 3 times with exponential backoff
+    \item Log all errors with timestamps and segment identifiers
+    \item Skip problematic segments to avoid blocking entire collection cycle
+    \item Alert if consecutive failures exceed threshold (5 cycles)
+\end{itemize}
+
+\subsection{Storage Layer}
+
+\textbf{Technology}: PostgreSQL 17.7 with PostGIS 3.6 extension
+
+\textbf{Database Schema Components}:
+
+\begin{enumerate}
+    \item \textbf{Raw Data Schema} (\texttt{schema\_main.sql}):
+    \begin{itemize}
+        \item \texttt{raw\_traffic\_data}: Unprocessed API responses
+        \item \texttt{processed\_traffic\_samples}: Cleaned, validated traffic records
+        \item \texttt{road\_segments}: Geographic definitions of monitored segments
+    \end{itemize}
+    
+    \item \textbf{Feature Schema} (\texttt{schema\_features.sql}):
+    \begin{itemize}
+        \item \texttt{training\_features}: Complete feature matrix for ML
+        \item \texttt{ml\_ready\_features}: View joining features with targets
+    \end{itemize}
+    
+    \item \textbf{Anomaly Schema} (\texttt{schema\_anomaly.sql}):
+    \begin{itemize}
+        \item \texttt{traffic\_hotspots}: Detected congestion hotspots
+        \item \texttt{segment\_baselines}: Historical statistical baselines
+        \item \texttt{anomaly\_detections}: Individual anomaly events
+    \end{itemize}
+\end{enumerate}
+
+\textbf{Indexing Strategy}:
+\begin{itemize}
+    \item B-tree indexes on \texttt{timestamp\_utc} columns for time-range queries
+    \item Composite indexes on \texttt{(segment\_id, timestamp\_utc)} for segment-specific time series
+    \item GIST spatial indexes on geometry columns for geographic queries
+    \item Partial indexes on active records (\texttt{WHERE status = 'active'})
+\end{itemize}
+
+\subsection{Processing Layer}
+
+\textbf{Purpose}: Transform raw traffic data into machine learning features
+
+\textbf{Key Script}: \texttt{feature\_builder.py}
+
+\textbf{Feature Categories}:
+
+\begin{table}[H]
+\centering
+\caption{Feature Categories Generated}
+\begin{tabular}{|l|l|p{6cm}|}
+\hline
+\textbf{Category} & \textbf{Count} & \textbf{Examples} \\ \hline
+Temporal & 6 & hour\_of\_day, day\_of\_week, minute\_of\_hour, is\_weekend, is\_rush\_hour, month \\ \hline
+Lag Features & 8 & lag\_1min\_speed, lag\_5min\_speed, lag\_10min\_speed, lag\_15min\_speed (+ congestion versions) \\ \hline
+Rolling Stats & 4 & rolling\_mean\_5min\_speed, rolling\_mean\_15min\_speed, rolling\_std\_5min\_speed, rolling\_std\_15min\_speed \\ \hline
+Speed Dynamics & 1 & speed\_change\_rate (derivative) \\ \hline
+Spatial & 2 & neighbor\_mean\_speed, neighbor\_mean\_congestion \\ \hline
+Base & 4 & current\_speed, current\_congestion, free\_flow\_speed, current\_travel\_time \\ \hline
+Target & 1 & target\_congestion\_30min (prediction target) \\ \hline
+\end{tabular}
+\end{table}
+
+\textbf{Feature Engineering Pipeline}:
+\begin{algorithmic}[1]
+\State Load raw traffic data ordered by segment and timestamp
+\For{each segment}
+    \State Compute temporal features from timestamp
+    \State Calculate lag features using time-shifted windows
+    \State Compute rolling statistics with pandas rolling()
+    \State Calculate speed change rate as first difference
+\EndFor
+\State Join spatial features from neighboring segments
+\State Compute future congestion targets (30-minute ahead)
+\State Filter out rows with insufficient history (first 15 minutes)
+\State Store complete feature matrix in training\_features table
+\end{algorithmic}
+
+\subsection{Machine Learning Layer}
+
+\textbf{Algorithm}: Random Forest Regression
+
+\textbf{Script}: \texttt{ml/train\_rf.py}
+
+\textbf{Model Configuration}:
+\begin{lstlisting}[language=Python,caption=Random Forest Hyperparameters]
+model = RandomForestRegressor(
+    n_estimators=100,        # Number of trees
+    max_depth=20,            # Maximum tree depth
+    min_samples_split=5,     # Minimum samples to split node
+    min_samples_leaf=2,      # Minimum samples at leaf
+    max_features='sqrt',     # Features per split
+    random_state=42,         # Reproducibility
+    n_jobs=-1                # Use all CPU cores
+)
+\end{lstlisting}
+
+\textbf{Training Workflow}:
+\begin{enumerate}
+    \item Query \texttt{ml\_ready\_features} view for complete training data
+    \item Filter out rows with NaN targets (insufficient time spacing)
+    \item Split data 80/20 into training and test sets (time-ordered)
+    \item Normalize numerical features using StandardScaler
+    \item Train Random Forest model on training set
+    \item Evaluate on test set computing RMSE, MAE, R²
+    \item Save trained model using joblib serialization
+    \item Store model metadata (timestamp, metrics, feature names)
+\end{enumerate}
+
+\textbf{Evaluation Metrics}:
+\begin{itemize}
+    \item \textbf{RMSE}: Root Mean Squared Error (target < 0.15)
+    \item \textbf{MAE}: Mean Absolute Error
+    \item \textbf{R² Score}: Coefficient of determination (target > 0.6)
+    \item \textbf{Feature Importance}: Contribution of each feature to predictions
+\end{itemize}
+
+\subsection{Anomaly Detection Layer}
+
+\textbf{Script}: \texttt{processing/anomaly\_detector.py}
+
+\textbf{Detection Strategy}: Ensemble approach combining multiple methods
+
+\subsubsection{Statistical Anomaly Detection}
+
+Uses Z-score analysis against hourly baselines:
+
+\begin{equation}
+Z = \frac{x - \mu_h}{\sigma_h}
+\end{equation}
+
+where $x$ is current speed, $\mu_h$ is mean speed for hour $h$, and $\sigma_h$ is standard deviation.
+
+Anomalies flagged when $Z < -2.0$ (speed significantly below normal).
+
+\subsubsection{Isolation Forest Detection}
+
+\begin{lstlisting}[language=Python,caption=Isolation Forest Configuration]
+iso_forest = IsolationForest(
+    contamination=0.1,       # Expect 10% anomalies
+    random_state=42,
+    n_estimators=100,
+    max_samples='auto'
+)
+\end{lstlisting}
+
+Features used:
+\begin{itemize}
+    \item speed\_kmph
+    \item congestion\_score
+    \item current\_travel\_time
+\end{itemize}
+
+\subsubsection{Hotspot Identification}
+
+Spatial clustering using DBSCAN:
+
+\begin{lstlisting}[language=Python,caption=DBSCAN Hotspot Clustering]
+clustering = DBSCAN(
+    eps=0.015,        # ~1.5 km radius
+    min_samples=1     # Single anomaly can be hotspot
+).fit(coordinates)
+\end{lstlisting}
+
+Severity classification:
+\begin{itemize}
+    \item Critical: anomaly\_score $\geq$ 3.0
+    \item High: anomaly\_score $\geq$ 2.0
+    \item Medium: anomaly\_score $\geq$ 1.0
+    \item Low: anomaly\_score $\geq$ 0.5
+\end{itemize}
+
+\subsection{Routing Layer}
+
+\textbf{Technology}: OSMnx + NetworkX
+
+\textbf{Script}: \texttt{serve/routing\_server.py}
+
+\textbf{Road Network Preparation}:
+\begin{enumerate}
+    \item Download Bangalore road network from OpenStreetMap via OSMnx
+    \item Convert to directed graph representation
+    \item Extract nodes (intersections) and edges (road segments)
+    \item Save as GraphML file (73.15 MB, 68,109 nodes, 179,203 edges)
+\end{enumerate}
+
+\textbf{Traffic-Aware Routing Algorithm}:
+
+\begin{algorithmic}[1]
+\Procedure{ComputeRoute}{$source, destination$}
+    \State $G \gets$ Load road network graph
+    \State $src\_node \gets$ NearestNode($source$)
+    \State $dst\_node \gets$ NearestNode($destination$)
+    
+    \For{edge in $G$.edges}
+        \State $speed \gets$ GetCurrentSpeed(edge) \textit{// from DB}
+        \State $length \gets$ edge.length\_meters
+        \If{$speed > 0$}
+            \State $time \gets length / (speed \times 1000/3600)$
+        \Else
+            \State $time \gets length / (30 \times 1000/3600)$ \textit{// default}
+        \EndIf
+        \State edge.weight $\gets \max(0.1, time)$ \textit{// avoid negatives}
+    \EndFor
+    
+    \State $path \gets$ Dijkstra($G$, $src\_node$, $dst\_node$)
+    \State \Return path, distance, estimated\_time
+\EndProcedure
+\end{algorithmic}
+
+\subsection{Presentation Layer}
+
+\textbf{Technology Stack}:
+\begin{itemize}
+    \item HTML5 + CSS3 for structure and styling
+    \item JavaScript (ES6) for client-side logic
+    \item Leaflet.js for interactive map visualization
+    \item leaflet-heat for congestion heatmap overlay
+    \item Fetch API for asynchronous server communication
+\end{itemize}
+
+\textbf{Dashboard Components}:
+
+\begin{table}[H]
+\centering
+\caption{Dashboard Features and Functions}
+\begin{tabular}{|l|p{9cm}|}
+\hline
+\textbf{Component} & \textbf{Description} \\ \hline
+System Status Panel & Displays Model Server and Routing Server health, last update time, auto-refresh interval \\ \hline
+Map Layers Control & Toggle buttons for Heatmap, Segments, Hotspots visualization \\ \hline
+Route Planning & Input fields for source/destination coordinates, calculate route button, displays distance and estimated time \\ \hline
+Live Predictions List & Shows current congestion levels (Low/Medium/High/Critical) for all 10 segments \\ \hline
+Active Hotspots & Displays detected traffic hotspots with severity levels \\ \hline
+Interactive Map & Leaflet map with segment markers, route visualization, click-to-view details \\ \hline
+\end{tabular}
+\end{table}
+
+\section{Data Flow Architecture}
+
+\begin{enumerate}
+    \item \textbf{Data Collection Phase}:
+    \begin{itemize}
+        \item Scheduler triggers \texttt{tomtom\_producer.py} every 5 minutes
+        \item Producer fetches data for 10 segments via TomTom API
+        \item Raw data inserted into \texttt{raw\_traffic\_data} table
+        \item Data validation and cleaning performed
+        \item Clean records stored in \texttt{processed\_traffic\_samples}
+    \end{itemize}
+    
+    \item \textbf{Feature Engineering Phase}:
+    \begin{itemize}
+        \item Scheduler runs \texttt{feature\_builder.py} every 5 minutes
+        \item Script loads recent processed samples (last 2 hours)
+        \item Computes lag, rolling, temporal, and spatial features
+        \item Calculates 30-minute ahead target values
+        \item Stores complete feature matrix in \texttt{training\_features}
+    \end{itemize}
+    
+    \item \textbf{Model Training Phase} (periodic, e.g., daily):
+    \begin{itemize}
+        \item \texttt{train\_rf.py} queries \texttt{ml\_ready\_features} view
+        \item Trains Random Forest model on all available data
+        \item Evaluates model performance on test set
+        \item Saves model to \texttt{models/rf\_30min\_latest.pkl}
+        \item Logs training metrics and feature importance
+    \end{itemize}
+    
+    \item \textbf{Anomaly Detection Phase}:
+    \begin{itemize}
+        \item Scheduler runs \texttt{anomaly\_detector.py} every 10 minutes
+        \item Loads last 24 hours of traffic data
+        \item Computes segment baselines (hourly means and standard deviations)
+        \item Applies Z-score and Isolation Forest detection
+        \item Identifies spatial clusters (DBSCAN)
+        \item Stores hotspots in \texttt{traffic\_hotspots} table
+    \end{itemize}
+    
+    \item \textbf{Serving Phase}:
+    \begin{itemize}
+        \item Model Server loads trained RF model at startup
+        \item Routing Server loads road network graph
+        \item Dashboard polls Model Server (\texttt{/segments}) every 30 seconds
+        \item User requests route via Dashboard
+        \item Routing Server queries DB for current speeds, computes path
+        \item Model Server can provide 30-min predictions (when model available)
+    \end{itemize}
+\end{enumerate}
+
+\section{Technology Stack Summary}
+
+\begin{table}[H]
+\centering
+\caption{Complete Technology Stack}
+\begin{tabular}{|l|l|l|}
+\hline
+\textbf{Layer} & \textbf{Technology} & \textbf{Version} \\ \hline
+Programming Language & Python & 3.11 \\ \hline
+Database & PostgreSQL & 17.7 \\ \hline
+Spatial Extension & PostGIS & 3.6 \\ \hline
+Web Framework & FastAPI & Latest \\ \hline
+Machine Learning & scikit-learn & Latest \\ \hline
+Data Processing & pandas, numpy & Latest \\ \hline
+Spatial Analysis & OSMnx, NetworkX & Latest \\ \hline
+HTTP Client & requests & Latest \\ \hline
+Database Driver & psycopg2 & Latest \\ \hline
+Task Scheduling & APScheduler & Latest \\ \hline
+Map Visualization & Leaflet.js & 1.9.4 \\ \hline
+Heatmap Plugin & leaflet-heat & 0.2.0 \\ \hline
+HTTP Server & Python http.server & Built-in \\ \hline
+External API & TomTom Traffic Flow & v5 \\ \hline
+\end{tabular}
+\end{table}

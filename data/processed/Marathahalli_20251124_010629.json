@@ -1,0 +1,16 @@
+{
+  "id": "Marathahalli_1763926589",
+  "timestamp": "2025-11-23T19:36:29.240642+00:00",
+  "segment_name": "Marathahalli",
+  "current_speed": 22,
+  "free_flow_speed": 22,
+  "current_travel_time": 234,
+  "free_flow_travel_time": 234,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 12.924497759337653,
+    "lon": 77.62820360661209
+  },
+  "road_closure": false,
+  "congestion": 0
+}

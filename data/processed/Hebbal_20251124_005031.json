@@ -1,0 +1,16 @@
+{
+  "id": "Hebbal_1763925631",
+  "timestamp": "2025-11-23T19:20:31.763545+00:00",
+  "segment_name": "Hebbal",
+  "current_speed": 18,
+  "free_flow_speed": 18,
+  "current_travel_time": 438,
+  "free_flow_travel_time": 438,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 13.034226944015534,
+    "lon": 77.6091572403929
+  },
+  "road_closure": false,
+  "congestion": 0
+}

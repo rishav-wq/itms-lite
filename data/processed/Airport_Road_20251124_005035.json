@@ -1,0 +1,16 @@
+{
+  "id": "Airport_Road_1763925635",
+  "timestamp": "2025-11-23T19:20:35.333447+00:00",
+  "segment_name": "Airport_Road",
+  "current_speed": 38,
+  "free_flow_speed": 38,
+  "current_travel_time": 1020,
+  "free_flow_travel_time": 1020,
+  "confidence": 1,
+  "coordinates": {
+    "lat": 12.961336537225048,
+    "lon": 77.74763030413249
+  },
+  "road_closure": false,
+  "congestion": 0
+}
